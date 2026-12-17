@@ -1,4 +1,4 @@
-const API_BASE = "http://127.0.0.1:8000";
+const API_BASE = "https://cyberst.onrender.com";
 
 const statusBadge = document.getElementById("statusBadge");
 const statusDetail = document.getElementById("statusDetail");
@@ -35,7 +35,7 @@ async function renderStatus() {
     actionBtn.className = "btn-bubble btn-bubble-black";
     actionBtn.dataset.mode = "lock";
   } catch {
-    setLockedUI("Backend unreachable (127.0.0.1:8000). Navigation is locked.");
+    setLockedUI("Backend unreachable (https://cyberst.onrender.com). Navigation is locked.");
   }
 }
 

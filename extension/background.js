@@ -1,4 +1,4 @@
-const API_BASE = "http://127.0.0.1:8000";
+const API_BASE = "https://cyberst.onrender.com";
 
 function isExemptUrl(rawUrl) {
   if (!rawUrl) return true;
@@ -16,10 +16,7 @@ function isExemptUrl(rawUrl) {
   }
   try {
     const parsed = new URL(rawUrl);
-    if (
-      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") &&
-      (parsed.port === "8000" || parsed.port === "")
-    ) {
+    if (parsed.hostname === "cyberst.onrender.com") {
       return true;
     }
   } catch {

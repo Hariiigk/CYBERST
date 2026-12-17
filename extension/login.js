@@ -1,4 +1,4 @@
-const API_BASE = "http://127.0.0.1:8000";
+const API_BASE = "https://cyberst.onrender.com";
 
 const params = new URLSearchParams(window.location.search);
 const targetUrl = params.get("target") || "";
@@ -70,6 +70,6 @@ form.addEventListener("submit", async (e) => {
     }
   } catch {
     submitBtn.disabled = false;
-    setMsg("Cannot reach Cyber Stealth backend at 127.0.0.1:8000.", "error");
+    setMsg("Cannot reach Cyber Stealth backend at https://cyberst.onrender.com.", "error");
   }
 });
