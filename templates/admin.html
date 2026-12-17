@@ -1,0 +1,16 @@
+{% extends "_base.html" %}
+{% block page %}admin{% endblock %}
+{% block title %}Cyber Stealth &middot; SOC Dashboard{% endblock %}
+
+{% block ssr_fallback %}
+<div class="min-h-screen flex flex-col items-center justify-center p-6 text-center">
+  <h1>Cyber Stealth SOC Dashboard</h1>
+  <p>IP Audit Log &middot; {{ admin.email }}</p>
+</div>
+{% endblock %}
+
+{% block bootstrap %}
+<script id="cs-bootstrap" type="application/json">
+{{ {"page": "admin", "admin": {"email": admin.email, "full_name": admin.full_name}, "map_api_key": map_api_key} | tojson }}
+</script>
+{% endblock %}

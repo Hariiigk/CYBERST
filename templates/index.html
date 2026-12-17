@@ -1,0 +1,21 @@
+{% extends "_base.html" %}
+{% block page %}portal{% endblock %}
+{% block title %}Cyber Stealth &middot; Customer Portal{% endblock %}
+
+{% block ssr_fallback %}
+<div class="min-h-screen flex flex-col items-center justify-center p-6 text-center">
+  <h1>Cyber Stealth</h1>
+  {% if user %}
+  <p>Signed in as {{ user.full_name }} ({{ user.email }})</p>
+  {% else %}
+  <p>Customer Login &middot; Create Account</p>
+  {% endif %}
+  <footer><a href="#">Admin Access</a></footer>
+</div>
+{% endblock %}
+
+{% block bootstrap %}
+<script id="cs-bootstrap" type="application/json">
+{{ {"page": "portal", "user": ({"full_name": user.full_name, "email": user.email} if user else None)} | tojson }}
+</script>
+{% endblock %}

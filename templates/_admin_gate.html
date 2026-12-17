@@ -1,0 +1,47 @@
+{# Hidden admin gate: passkey step -> admin credential step. Shared by index + lockdown. #}
+<footer class="site-footer">
+  <span>&copy; Cyber Stealth &middot; Secure Customer Access</span>
+  <a href="#" class="admin-link" id="adminAccessLink">Admin Access</a>
+</footer>
+
+<div class="modal-backdrop" id="adminModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="adminModalTitle">
+    <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+
+    <section id="gateStepPasskey">
+      <div class="modal-icon">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+      </div>
+      <h2 id="adminModalTitle">Restricted Access</h2>
+      <p class="muted">Enter the security passkey to continue.</p>
+      <form id="passkeyForm" class="form" autocomplete="off" novalidate>
+        <label class="field">
+          <span>Security passkey</span>
+          <input type="password" name="passkey" id="passkeyInput" required autocomplete="off" spellcheck="false">
+        </label>
+        <p class="form-msg" role="alert"></p>
+        <button type="submit" class="btn btn-primary btn-block">Verify Passkey</button>
+      </form>
+    </section>
+
+    <section id="gateStepLogin" hidden>
+      <div class="modal-icon modal-icon-ok">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.7 8 11 4.6-1.3 8-6 8-11V5l-8-3Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>
+      </div>
+      <h2>Administrator Login</h2>
+      <p class="muted">Passkey verified. Sign in with your admin credentials.</p>
+      <form id="adminLoginForm" class="form" autocomplete="off" novalidate>
+        <label class="field">
+          <span>Admin ID</span>
+          <input type="text" name="email" required autocomplete="username" spellcheck="false">
+        </label>
+        <label class="field">
+          <span>Passcode</span>
+          <input type="password" name="passcode" required autocomplete="current-password">
+        </label>
+        <p class="form-msg" role="alert"></p>
+        <button type="submit" class="btn btn-primary btn-block">Enter Dashboard</button>
+      </form>
+    </section>
+  </div>
+</div>

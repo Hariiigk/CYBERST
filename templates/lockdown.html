@@ -1,0 +1,17 @@
+{% extends "_base.html" %}
+{% block page %}lockdown{% endblock %}
+{% block title %}403 &middot; Security Lockdown{% endblock %}
+
+{% block ssr_fallback %}
+<div class="min-h-screen flex flex-col items-center justify-center p-6 text-center">
+  <h1>Security Lockdown Active</h1>
+  <p>HTTP 403 &middot; Access suspended</p>
+  <footer><a href="#">Admin Access</a></footer>
+</div>
+{% endblock %}
+
+{% block bootstrap %}
+<script id="cs-bootstrap" type="application/json">
+{{ {"page": "lockdown"} | tojson }}
+</script>
+{% endblock %}

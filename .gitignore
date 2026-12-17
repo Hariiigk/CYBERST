@@ -1,0 +1,17 @@
+# Secrets & local data
+.env
+.env.*
+!.env.example
+cyber_stealth.db
+cyber_stealth.db-*
+*.db-journal
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# Misc
+*.zip
