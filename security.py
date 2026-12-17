@@ -70,8 +70,7 @@ def make_session_token(email: str, role: str) -> str:
     return _session_signer.dumps({"email": email, "role": role})
 
 
-def read_session(request: Request) -> dict | None:
-    token = request.cookies.get(SESSION_COOKIE)
+def read_session_token(token: str | None) -> dict | None:
     if not token:
         return None
     try:
@@ -81,6 +80,10 @@ def read_session(request: Request) -> dict | None:
     if not isinstance(data, dict) or "email" not in data or "role" not in data:
         return None
     return data
+
+
+def read_session(request: Request) -> dict | None:
+    return read_session_token(request.cookies.get(SESSION_COOKIE))
 
 
 def make_gate_token(client_ip: str) -> str:

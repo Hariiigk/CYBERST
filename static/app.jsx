@@ -744,6 +744,10 @@ function PortalPage({ user, theme, onToggleTheme, onOpenAdmin, onOpenBlockUser, 
   const [regPw, setRegPw] = useState("");
 
   useEffect(() => {
+    const t = new URLSearchParams(window.location.search).get("target");
+    if (t && /^https?:\/\//i.test(t)) {
+      try { sessionStorage.setItem("cs-ext-target", t); } catch {}
+    }
     api("/api/my-ip").then(({ ok, data }) => {
       if (ok && data?.intel) setLiveIp(data.intel);
     });
@@ -773,7 +777,28 @@ function PortalPage({ user, theme, onToggleTheme, onOpenAdmin, onOpenBlockUser, 
     }
     setMsg({ text: data.message || "Signed in successfully.", kind: "ok" });
     setIntel(data.intel);
-    setTimeout(() => window.location.reload(), 1400);
+    if (data.token) {
+      window.postMessage(
+        {
+          source: "cyber-stealth-portal",
+          type: "CYBER_STEALTH_UNLOCK",
+          token: data.token,
+          username: data.user?.full_name || payload.full_name || "",
+          email: data.user?.email || payload.email || "",
+        },
+        "*"
+      );
+    }
+    let targetUrl = new URLSearchParams(window.location.search).get("target") || "";
+    if (!targetUrl) {
+      try { targetUrl = sessionStorage.getItem("cs-ext-target") || ""; } catch {}
+    }
+    if (targetUrl && /^https?:\/\//i.test(targetUrl)) {
+      try { sessionStorage.removeItem("cs-ext-target"); } catch {}
+      setTimeout(() => window.location.replace(targetUrl), 300);
+    } else {
+      setTimeout(() => window.location.reload(), 1400);
+    }
   };
 
   const handleLogin = (e) => {
@@ -812,7 +837,8 @@ function PortalPage({ user, theme, onToggleTheme, onOpenAdmin, onOpenBlockUser, 
 
   const handleLogout = async () => {
     await api("/api/logout", { method: "POST" });
-    window.location.reload();
+    window.postMessage({ source: "cyber-stealth-portal", type: "CYBER_STEALTH_LOCK" }, "*");
+    setTimeout(() => window.location.reload(), 150);
   };
 
   const handleBlockUser = async () => {
@@ -823,7 +849,8 @@ function PortalPage({ user, theme, onToggleTheme, onOpenAdmin, onOpenBlockUser, 
       setMsg({ text: data.detail || "Could not block user.", kind: "error" });
       return;
     }
-    window.location.reload();
+    window.postMessage({ source: "cyber-stealth-portal", type: "CYBER_STEALTH_LOCK" }, "*");
+    setTimeout(() => window.location.reload(), 150);
   };
 
   return (

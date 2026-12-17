@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -39,6 +40,7 @@ from security import (
     make_gate_token,
     make_session_token,
     read_session,
+    read_session_token,
     resolve_effective_ip_async,
     verify_admin_passkey,
     verify_password,
@@ -63,6 +65,7 @@ LOCKDOWN_EXEMPT_PREFIXES = (
     "/api/admin",
     "/api/verify-passkey",
     "/api/logout",
+    "/api/ext/logout",
     "/static",
     "/healthz",
     "/favicon.ico",
@@ -100,6 +103,15 @@ def _apply_security_headers(response, path: str) -> None:
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     if not path.startswith("/static"):
         response.headers.setdefault("Cache-Control", "no-store")
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"^(chrome-extension://.*|https?://(localhost|127\.0\.0\.1)(:\d+)?)$",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -338,8 +350,9 @@ async def register(payload: RegisterIn, request: Request, db: Session = Depends(
         db.rollback()
         return JSONResponse({"detail": "An account with this email already exists."}, status_code=409)
 
-    response = JSONResponse({"ok": True, "message": "Account created.", "intel": intel_public(intel)})
-    set_session_cookie(response, email, "customer")
+    token = make_session_token(email, "customer")
+    response = JSONResponse({"ok": True, "message": "Account created.", "token": token, "intel": intel_public(intel)})
+    response.set_cookie(SESSION_COOKIE, token, **cookie_kwargs(SESSION_MAX_AGE))
     return response
 
 
@@ -364,15 +377,19 @@ async def login(payload: LoginIn, request: Request, db: Session = Depends(get_db
     if not ok:
         return JSONResponse({"detail": "Invalid email or password."}, status_code=401)
 
+    token = make_session_token(email, "customer")
     response = JSONResponse(
-        {"ok": True, "user": {"full_name": user.full_name, "email": user.email}, "intel": intel_public(intel)}
+        {"ok": True, "user": {"full_name": user.full_name, "email": user.email}, "token": token, "intel": intel_public(intel)}
     )
-    set_session_cookie(response, email, "customer")
+    response.set_cookie(SESSION_COOKIE, token, **cookie_kwargs(SESSION_MAX_AGE))
     return response
 
 
 @app.post("/api/logout")
-async def logout():
+async def logout(request: Request):
+    raw_token = _extract_ext_token(request)
+    if raw_token:
+        _revoked_ext_tokens.add(raw_token)
     response = JSONResponse({"ok": True})
     response.delete_cookie(SESSION_COOKIE, path="/")
     response.delete_cookie(GATE_COOKIE, path="/")
@@ -728,3 +745,108 @@ async def admin_blacklist_check(
         "source": intel.source,
         "ai_verdict": verdict,
     }
+
+
+# --------------------------------------------------------------------------- #
+# Manifest V3 Gatekeeper Extension API
+# --------------------------------------------------------------------------- #
+_revoked_ext_tokens: set[str] = set()
+
+
+class ExtLoginIn(BaseModel):
+    email: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=1, max_length=128)
+    target_url: str | None = Field(default=None, max_length=2048)
+    simulated_ip: str | None = Field(default=None, max_length=64)
+
+
+def _extract_ext_token(request: Request, token_q: str | None = None) -> str | None:
+    auth = request.headers.get("authorization", "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip() or None
+    if token_q:
+        return token_q.strip() or None
+    return request.cookies.get(SESSION_COOKIE)
+
+
+@app.post("/api/ext/login")
+async def ext_login(payload: ExtLoginIn, request: Request, db: Session = Depends(get_db)):
+    email = payload.email.strip().lower()
+    guard = await guard_auth_attempt(request, db, payload.simulated_ip, email)
+    if isinstance(guard, JSONResponse):
+        return guard
+    _ip, intel = guard
+
+    user = db.scalar(select(User).where(User.email == email))
+    candidate_hash = user.password_hash if user and user.role == "customer" else None
+    ok = await run_in_threadpool(verify_password, payload.password, candidate_hash)
+
+    event = "LOGIN_SUCCESS" if ok else "LOGIN_FAILED"
+    target_note = f" -> {payload.target_url}" if payload.target_url else ""
+    verdict = await verdict_if_high_risk(intel, f"Extension {event} for {email}{target_note}")
+    add_log(db, intel, email, event, verdict)
+    db.commit()
+
+    if not ok:
+        return JSONResponse({"authenticated": False, "detail": "Invalid email or password."}, status_code=401)
+
+    token = make_session_token(email, user.role)
+    response = JSONResponse(
+        {
+            "authenticated": True,
+            "username": user.full_name,
+            "email": user.email,
+            "token": token,
+            "intel": intel_public(intel),
+        }
+    )
+    set_session_cookie(response, email, "customer")
+    return response
+
+
+@app.get("/api/ext/verify")
+async def ext_verify(
+    request: Request,
+    token: str | None = Query(default=None, max_length=1024),
+    db: Session = Depends(get_db),
+):
+    if get_settings(db).site_lockdown:
+        return JSONResponse({"valid": False, "lockdown": True, "detail": "Security lockdown active."}, status_code=403)
+
+    raw_token = _extract_ext_token(request, token)
+    if not raw_token or raw_token in _revoked_ext_tokens:
+        return JSONResponse({"valid": False, "authenticated": False, "detail": "Invalid or expired session."}, status_code=401)
+
+    session = read_session_token(raw_token)
+    if not session or session.get("role") != "customer":
+        return JSONResponse({"valid": False, "authenticated": False, "detail": "Invalid or expired session."}, status_code=401)
+
+    user = db.scalar(select(User).where(User.email == session["email"], User.role == "customer"))
+    if user is None:
+        return JSONResponse({"valid": False, "authenticated": False, "detail": "Account not found."}, status_code=401)
+
+    effective_ip = await resolve_effective_ip_async(request, None)
+    blocked = db.scalar(select(BlockedIP).where(BlockedIP.ip_address == effective_ip, BlockedIP.is_active.is_(True)))
+    if blocked is not None:
+        return JSONResponse({"valid": False, "blocked": True, "detail": "IP address is blocked."}, status_code=403)
+
+    return {
+        "valid": True,
+        "authenticated": True,
+        "username": user.full_name,
+        "email": user.email,
+        "lockdown": False,
+    }
+
+
+@app.post("/api/ext/logout")
+async def ext_logout(
+    request: Request,
+    token: str | None = Query(default=None, max_length=1024),
+):
+    raw_token = _extract_ext_token(request, token)
+    if raw_token:
+        _revoked_ext_tokens.add(raw_token)
+    response = JSONResponse({"ok": True, "authenticated": False})
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return response

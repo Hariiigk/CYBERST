@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cyber Stealth &middot; Browser Gatekeeper</title>
+  <link rel="stylesheet" href="ext.css">
+  <style>
+    .wrap {
+      max-width: 440px;
+      margin: 56px auto;
+      padding: 0 18px;
+    }
+    .gate-card {
+      padding: 28px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+      margin-bottom: 14px;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: #2563eb;
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .sub {
+      margin: 0 0 18px;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .target-box {
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: #f1f5f9;
+      border: 1px solid #e2e8f0;
+      font-size: 12px;
+      margin-bottom: 18px;
+      word-break: break-all;
+    }
+    .target-box span {
+      display: block;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 2px;
+    }
+    .msg {
+      min-height: 18px;
+      font-size: 12px;
+      font-weight: 600;
+      margin: 6px 0 14px;
+    }
+    .msg.error { color: #ea580c; }
+    .msg.ok { color: #059669; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M12 2 4 5v6c0 5 3.4 9.7 8 11 4.6-1.3 8-6 8-11V5l-8-3Z" fill="#2563eb"/>
+        <path d="m8.5 12 2.5 2.5 4.5-5" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span>Cyber<strong>Stealth</strong></span>
+    </div>
+    <span style="font-size:12px;font-weight:700;color:#1d4ed8;">Gatekeeper MV3</span>
+  </header>
+
+  <main class="wrap">
+    <section class="card gate-card">
+      <div class="pill"><span class="dot"></span>Browser Navigation Locked</div>
+      <h1>Authenticate to Browse</h1>
+      <p class="sub">
+        Every external navigation is screened by Cyber Stealth threat intelligence before loading.
+      </p>
+
+      <div class="target-box" id="targetBox" hidden>
+        <span>Blocked destination</span>
+        <strong id="targetUrlText"></strong>
+      </div>
+
+      <form id="extLoginForm" novalidate>
+        <label class="field">
+          <span>Email</span>
+          <input type="email" id="emailInput" required autocomplete="email" placeholder="you@gmail.com">
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input type="password" id="passwordInput" required autocomplete="current-password" placeholder="••••••••">
+        </label>
+        <p class="msg" id="msgBox" role="alert"></p>
+        <button type="submit" id="submitBtn" class="btn-bubble btn-bubble-primary">
+          Unlock &amp; Continue
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <script src="login.js"></script>
+</body>
+</html>

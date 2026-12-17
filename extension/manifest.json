@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "Cyber Stealth Gatekeeper",
+  "version": "1.0.0",
+  "description": "Locks browser navigation until authenticated through the Cyber Stealth threat-intelligence backend.",
+  "permissions": [
+    "tabs",
+    "storage",
+    "webNavigation"
+  ],
+  "host_permissions": [
+    "<all_urls>",
+    "http://127.0.0.1:8000/*",
+    "http://localhost:8000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://127.0.0.1:8000/*",
+        "http://localhost:8000/*"
+      ],
+      "js": [
+        "portal_bridge.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Cyber Stealth Gatekeeper"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "login.html",
+        "login.js",
+        "ext.css"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ]
+}
