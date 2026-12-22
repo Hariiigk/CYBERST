@@ -1774,62 +1774,6 @@ function AdminDashboard({ admin, theme, onToggleTheme, addToast, mapApiKey }) {
     return true;
   };
 
-  useEffect(() => {
-    setActiveUser(user);
-  }, [user]);
-
-  useEffect(() => {
-    if (!activeUser) return;
-    let cancelled = false;
-
-    const handleForcedLogout = (detailText) => {
-      if (cancelled) return;
-      setActiveUser(null);
-      setIntel(null);
-      setTab("login");
-      setMsg({
-        text: detailText || "Your IP address has been blocked. You have been signed out.",
-        kind: "error",
-      });
-      setShaking(false);
-      requestAnimationFrame(() => setShaking(true));
-      window.postMessage({ source: "cyber-stealth-portal", type: "CYBER_STEALTH_LOCK" }, "*");
-    };
-
-    const checkStatus = async () => {
-      const { ok, status, data } = await api("/api/session-status");
-      if (cancelled) return;
-      if (status === 401 || status === 403 || !ok || !data?.authenticated || data?.status === "blocked" || data?.status === "revoked") {
-        handleForcedLogout(data?.detail);
-      }
-    };
-
-    const onWindowMessage = (event) => {
-      if (event.source === window && event.data?.type === "CYBER_STEALTH_FORCE_LOGOUT") {
-        handleForcedLogout("Your IP address has been blocked. You have been signed out.");
-      }
-    };
-
-    const onFocusOrVisible = () => {
-      if (!document.hidden) checkStatus();
-    };
-
-    window.addEventListener("message", onWindowMessage);
-    window.addEventListener("focus", onFocusOrVisible);
-    document.addEventListener("visibilitychange", onFocusOrVisible);
-    const intervalId = setInterval(() => {
-      if (!document.hidden) checkStatus();
-    }, 5000);
-
-    return () => {
-      cancelled = true;
-      window.removeEventListener("message", onWindowMessage);
-      window.removeEventListener("focus", onFocusOrVisible);
-      document.removeEventListener("visibilitychange", onFocusOrVisible);
-      clearInterval(intervalId);
-    };
-  }, [activeUser]);
-
   const handleLogout = async () => {
     await api("/api/logout", { method: "POST" });
     window.location.assign("/");
