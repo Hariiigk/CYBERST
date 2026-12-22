@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "description": "Locks browser navigation until authenticated through the Cyber Stealth threat-intelligence backend.",
   "permissions": [
+    "alarms",
     "tabs",
     "storage",
     "webNavigation"

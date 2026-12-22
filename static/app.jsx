@@ -728,6 +728,7 @@ function IntelCard({ intel }) {
    Customer Portal Page
    -------------------------------------------------------------------------- */
 function PortalPage({ user, theme, onToggleTheme, onOpenAdmin, onOpenBlockUser, onOpenHistory }) {
+  const [activeUser, setActiveUser] = useState(user);
   const [tab, setTab] = useState("login");
   const [liveIp, setLiveIp] = useState(null);
   const [simIp, setSimIp] = useState("");
@@ -835,6 +836,62 @@ function PortalPage({ user, theme, onToggleTheme, onOpenAdmin, onOpenBlockUser, 
     });
   };
 
+  useEffect(() => {
+    setActiveUser(user);
+  }, [user]);
+
+  useEffect(() => {
+    if (!activeUser) return;
+    let cancelled = false;
+
+    const handleForcedLogout = (detailText) => {
+      if (cancelled) return;
+      setActiveUser(null);
+      setIntel(null);
+      setTab("login");
+      setMsg({
+        text: detailText || "Your IP address has been blocked. You have been signed out.",
+        kind: "error",
+      });
+      setShaking(false);
+      requestAnimationFrame(() => setShaking(true));
+      window.postMessage({ source: "cyber-stealth-portal", type: "CYBER_STEALTH_LOCK" }, "*");
+    };
+
+    const checkStatus = async () => {
+      const { ok, status, data } = await api("/api/session-status");
+      if (cancelled) return;
+      if (status === 401 || status === 403 || !ok || !data?.authenticated || data?.status === "blocked" || data?.status === "revoked") {
+        handleForcedLogout(data?.detail);
+      }
+    };
+
+    const onWindowMessage = (event) => {
+      if (event.source === window && event.data?.type === "CYBER_STEALTH_FORCE_LOGOUT") {
+        handleForcedLogout("Your IP address has been blocked. You have been signed out.");
+      }
+    };
+
+    const onFocusOrVisible = () => {
+      if (!document.hidden) checkStatus();
+    };
+
+    window.addEventListener("message", onWindowMessage);
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    const intervalId = setInterval(() => {
+      if (!document.hidden) checkStatus();
+    }, 5000);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("message", onWindowMessage);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+      clearInterval(intervalId);
+    };
+  }, [activeUser]);
+
   const handleLogout = async () => {
     await api("/api/logout", { method: "POST" });
     window.postMessage({ source: "cyber-stealth-portal", type: "CYBER_STEALTH_LOCK" }, "*");
@@ -914,7 +971,7 @@ function PortalPage({ user, theme, onToggleTheme, onOpenAdmin, onOpenBlockUser, 
               shaking ? "anim-shake" : ""
             }`}
           >
-            {user ? (
+            {activeUser ? (
               <div>
                 <div className="flex items-center justify-between mb-4">
                   <h2 className="text-xl font-bold">Signed in</h2>
@@ -923,9 +980,9 @@ function PortalPage({ user, theme, onToggleTheme, onOpenAdmin, onOpenBlockUser, 
                   </span>
                 </div>
                 <p className="text-base font-semibold text-slate-900 dark:text-white">
-                  Hello, {user.full_name}
+                  Hello, {activeUser.full_name}
                 </p>
-                <p className="text-sm text-slate-500 dark:text-slate-400 mb-5">{user.email}</p>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mb-5">{activeUser.email}</p>
                 <IntelCard intel={intel || liveIp} />
                 <div className="mt-6 grid grid-cols-2 gap-3">
                   <BubbleButton type="button" variant="white" size="lg" disabled={loading} onClick={handleLogout} className="w-full">
@@ -1335,11 +1392,22 @@ function IPGeoMapPanel({ selectedIp, onSelectIp, onBlockToggle, addToast, mapApi
 
   const handleBlacklistAction = async () => {
     if (!geo?.ip_address) return;
+    if (!geo.is_blocked && !secretCode.trim()) {
+      addToast("Enter admin password in the Code field to add to blacklist.", true);
+      return;
+    }
     setTogglingBl(true);
-    await onBlockToggle(geo.ip_address, geo.is_blocked);
+    const ok = await onBlockToggle(
+      geo.ip_address,
+      geo.is_blocked,
+      !geo.is_blocked ? secretCode : undefined
+    );
     setTogglingBl(false);
-    await loadInspect(geo.ip_address);
-    await handleCheckBlacklist();
+    if (ok) {
+      if (!geo.is_blocked) setSecretCode("");
+      await loadInspect(geo.ip_address);
+      await handleCheckBlacklist();
+    }
   };
 
   const displayGeo =
@@ -1564,8 +1632,7 @@ function IPGeoMapPanel({ selectedIp, onSelectIp, onBlockToggle, addToast, mapApi
 
             <input
               type="password"
-              inputMode="numeric"
-              maxLength={4}
+              autoComplete="off"
               value={secretCode}
               onChange={(e) => {
                 const v = e.target.value;
@@ -1577,8 +1644,8 @@ function IPGeoMapPanel({ selectedIp, onSelectIp, onBlockToggle, addToast, mapApi
                 }
               }}
               placeholder="Code"
-              aria-label="Access code"
-              className="w-20 px-3 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700 text-xs font-mono text-center focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              aria-label="Admin password code"
+              className="w-36 px-3 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700 text-xs font-mono text-center focus:outline-none focus:ring-2 focus:ring-blue-500/40"
             />
           </div>
 
@@ -1694,16 +1761,74 @@ function AdminDashboard({ admin, theme, onToggleTheme, addToast, mapApiKey }) {
     refresh(query);
   };
 
-  const handleRowAction = async (ip, isBlocked) => {
+  const handleRowAction = async (ip, isBlocked, passkey) => {
     const action = isBlocked ? "unblock" : "block";
     setBusyIp(ip);
-    const res = await api(`/api/admin/${action}`, { method: "POST", body: { ip_address: ip } });
+    const body = passkey !== undefined ? { ip_address: ip, passkey } : { ip_address: ip };
+    const res = await api(`/api/admin/${action}`, { method: "POST", body });
     setBusyIp(null);
-    if (res.status === 401) { window.location.assign("/?admin=1"); return; }
-    if (!res.ok) { addToast(res.data.detail || `Could not ${action} ${ip}.`, true); return; }
+    if (res.status === 401) { window.location.assign("/?admin=1"); return false; }
+    if (!res.ok) { addToast(res.data.detail || `Could not ${action} ${ip}.`, true); return false; }
     addToast(action === "block" ? `${ip} blocked.` : `${ip} unblocked.`);
     refresh(query);
+    return true;
   };
+
+  useEffect(() => {
+    setActiveUser(user);
+  }, [user]);
+
+  useEffect(() => {
+    if (!activeUser) return;
+    let cancelled = false;
+
+    const handleForcedLogout = (detailText) => {
+      if (cancelled) return;
+      setActiveUser(null);
+      setIntel(null);
+      setTab("login");
+      setMsg({
+        text: detailText || "Your IP address has been blocked. You have been signed out.",
+        kind: "error",
+      });
+      setShaking(false);
+      requestAnimationFrame(() => setShaking(true));
+      window.postMessage({ source: "cyber-stealth-portal", type: "CYBER_STEALTH_LOCK" }, "*");
+    };
+
+    const checkStatus = async () => {
+      const { ok, status, data } = await api("/api/session-status");
+      if (cancelled) return;
+      if (status === 401 || status === 403 || !ok || !data?.authenticated || data?.status === "blocked" || data?.status === "revoked") {
+        handleForcedLogout(data?.detail);
+      }
+    };
+
+    const onWindowMessage = (event) => {
+      if (event.source === window && event.data?.type === "CYBER_STEALTH_FORCE_LOGOUT") {
+        handleForcedLogout("Your IP address has been blocked. You have been signed out.");
+      }
+    };
+
+    const onFocusOrVisible = () => {
+      if (!document.hidden) checkStatus();
+    };
+
+    window.addEventListener("message", onWindowMessage);
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    const intervalId = setInterval(() => {
+      if (!document.hidden) checkStatus();
+    }, 5000);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("message", onWindowMessage);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+      clearInterval(intervalId);
+    };
+  }, [activeUser]);
 
   const handleLogout = async () => {
     await api("/api/logout", { method: "POST" });

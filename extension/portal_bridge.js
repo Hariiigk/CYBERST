@@ -13,3 +13,15 @@ window.addEventListener("message", (event) => {
     chrome.runtime.sendMessage({ type: "AUTH_LOGOUT" });
   }
 });
+
+chrome.runtime.onMessage.addListener((message) => {
+  if (!message || message.type !== "FORCE_LOGOUT") return;
+  window.postMessage(
+    {
+      source: "cyber-stealth-extension",
+      type: "CYBER_STEALTH_FORCE_LOGOUT",
+      status: message.status || "blocked",
+    },
+    "*"
+  );
+});

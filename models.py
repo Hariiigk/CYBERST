@@ -71,3 +71,14 @@ class BlockedIP(Base):
     ai_verdict: Mapped[str | None] = mapped_column(Text)
     blocked_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class ActiveSession(Base):
+    __tablename__ = "active_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token: Mapped[str] = mapped_column(String(512), unique=True, index=True, nullable=False)
+    user_email: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+    ip_address: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="customer")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

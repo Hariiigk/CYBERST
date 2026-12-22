@@ -38,18 +38,71 @@ async function redirectToPortal(tabId, targetUrl) {
 
 async function verifySessionWithBackend(token) {
   try {
-    const res = await fetch(`${API_BASE}/api/ext/verify`, {
+    const res = await fetch(`${API_BASE}/api/session-status`, {
       method: "GET",
       headers: {
         Accept: "application/json",
         Authorization: `Bearer ${token}`,
       },
     });
-    if (!res.ok) return false;
+    if (res.status === 401 || res.status === 403) {
+      const data = await res.json().catch(() => ({}));
+      return { ok: false, status: data.status || "blocked" };
+    }
+    if (!res.ok) return { ok: true };
     const data = await res.json();
-    return Boolean(data && data.valid && !data.lockdown);
+    if (!data || !data.authenticated || data.status === "blocked" || data.status === "revoked" || data.status === "lockdown") {
+      return { ok: false, status: data.status || "blocked" };
+    }
+    return { ok: true };
   } catch {
-    return false;
+    return { ok: true };
+  }
+}
+
+async function forceSignOutAndRedirect(reasonStatus = "blocked", preferredTabId = null) {
+  await chrome.storage.session.set({
+    isAuthenticated: false,
+    token: null,
+    username: null,
+    email: null,
+    pendingTargetUrl: null,
+  });
+
+  try {
+    const portalTabs = await chrome.tabs.query({ url: `${API_BASE}/*` });
+    for (const tab of portalTabs) {
+      if (tab.id != null) {
+        chrome.tabs.sendMessage(tab.id, { type: "FORCE_LOGOUT", status: reasonStatus }).catch(() => {});
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+
+  try {
+    if (preferredTabId != null) {
+      const tab = await chrome.tabs.get(preferredTabId);
+      if (tab && !isExemptUrl(tab.url)) {
+        await chrome.tabs.update(preferredTabId, { url: API_BASE });
+      }
+      return;
+    }
+    const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (activeTab && activeTab.id != null && !isExemptUrl(activeTab.url)) {
+      await chrome.tabs.update(activeTab.id, { url: API_BASE });
+    }
+  } catch {
+    /* tab may have closed */
+  }
+}
+
+async function pollSessionStatus(preferredTabId = null) {
+  const stored = await chrome.storage.session.get(["isAuthenticated", "token"]);
+  if (!stored.isAuthenticated || !stored.token) return;
+  const check = await verifySessionWithBackend(stored.token);
+  if (!check.ok) {
+    await forceSignOutAndRedirect(check.status, preferredTabId);
   }
 }
 
@@ -107,9 +160,23 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
     return;
   }
 
-  const stillValid = await verifySessionWithBackend(stored.token);
-  if (!stillValid) {
-    await chrome.storage.session.set({ isAuthenticated: false, token: null });
-    await redirectToPortal(details.tabId, details.url);
+  const check = await verifySessionWithBackend(stored.token);
+  if (!check.ok) {
+    await forceSignOutAndRedirect(check.status, details.tabId);
   }
 });
+
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  pollSessionStatus(tabId);
+});
+
+chrome.alarms.create("cs-session-poll", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "cs-session-poll") {
+    pollSessionStatus();
+  }
+});
+
+setInterval(() => {
+  pollSessionStatus();
+}, 5000);

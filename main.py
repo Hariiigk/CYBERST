@@ -16,14 +16,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
-from sqlalchemy import distinct, func, or_, select
+from sqlalchemy import delete, distinct, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from config import BASE_DIR, HIGH_RISK_SCORE, MAP_API_KEY, RATE_WINDOW_SECONDS, log
 from database import SessionLocal, get_db, get_settings, init_db
-from models import BlockedIP, IPLog, User, utcnow
+from models import ActiveSession, BlockedIP, IPLog, User, utcnow
 from security import (
     ADMIN_GATE_MAX_FAILURES,
     GATE_COOKIE,
@@ -149,6 +149,7 @@ class SettingsIn(BaseModel):
 class IPActionIn(BaseModel):
     ip_address: str = Field(min_length=2, max_length=64)
     reason: str | None = Field(default=None, max_length=300)
+    passkey: str | None = Field(default=None, max_length=256)
 
 
 class BlockUserGateIn(BaseModel):
@@ -259,6 +260,7 @@ async def guard_auth_attempt(request: Request, db: Session, simulated_ip: str | 
         upsert_block(db, ip, f"Auto-block: {attempts} attempts in {RATE_WINDOW_SECONDS}s (limit {limit})", attempts, verdict)
         settings.site_lockdown = True
         add_log(db, intel, email, "BLOCKED_ATTEMPT", verdict=verdict)
+        revoke_sessions_for_ip(db, ip, extra_email=email)
         commit_safely(db)
         log.warning("Auto-blocked %s after %d attempts; site lockdown engaged.", ip, attempts)
         return JSONResponse(
@@ -269,8 +271,51 @@ async def guard_auth_attempt(request: Request, db: Session, simulated_ip: str | 
     return ip, await lookup_ip(ip)
 
 
-def set_session_cookie(response, email: str, role: str) -> None:
-    response.set_cookie(SESSION_COOKIE, make_session_token(email, role), **cookie_kwargs(SESSION_MAX_AGE))
+def record_active_session(db: Session, token: str, email: str, ip: str, role: str) -> None:
+    existing = db.scalar(select(ActiveSession).where(ActiveSession.token == token))
+    if existing is not None:
+        existing.ip_address = ip
+        existing.created_at = utcnow()
+    else:
+        db.add(ActiveSession(token=token, user_email=email, ip_address=ip, role=role))
+
+
+def revoke_session_token(db: Session, token: str | None) -> None:
+    if not token:
+        return
+    _revoked_ext_tokens.add(token)
+    db.execute(delete(ActiveSession).where(ActiveSession.token == token))
+
+
+def revoke_sessions_for_ip(db: Session, ip: str, extra_email: str | None = None) -> int:
+    """Delete all active customer sessions for `ip` or any customer recently seen on `ip`."""
+    emails_on_ip = set(
+        db.scalars(
+            select(IPLog.user_email)
+            .distinct()
+            .where(IPLog.ip_address == ip, IPLog.user_email.is_not(None))
+        ).all()
+    )
+    if extra_email:
+        emails_on_ip.add(extra_email.strip().lower())
+
+    cond = ActiveSession.ip_address == ip
+    if emails_on_ip:
+        cond = or_(cond, ActiveSession.user_email.in_(emails_on_ip))
+
+    sessions = db.scalars(
+        select(ActiveSession).where(ActiveSession.role == "customer", cond)
+    ).all()
+    for s in sessions:
+        _revoked_ext_tokens.add(s.token)
+        db.delete(s)
+    return len(sessions)
+
+
+def set_session_cookie(response, email: str, role: str, token: str | None = None) -> str:
+    tok = token or make_session_token(email, role)
+    response.set_cookie(SESSION_COOKIE, tok, **cookie_kwargs(SESSION_MAX_AGE))
+    return tok
 
 
 def require_admin(request: Request, db: Session = Depends(get_db)) -> User:
@@ -293,10 +338,28 @@ def iso(dt) -> str | None:
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request, db: Session = Depends(get_db)):
     user = None
-    session = read_session(request)
+    clear_cookie = False
+    raw_token = request.cookies.get(SESSION_COOKIE)
+    session = read_session_token(raw_token)
     if session and session.get("role") == "customer":
-        user = db.scalar(select(User).where(User.email == session["email"]))
-    return templates.TemplateResponse(request, "index.html", {"user": user})
+        active = db.scalar(select(ActiveSession).where(ActiveSession.token == raw_token))
+        effective_ip = await resolve_effective_ip_async(request, None)
+        ip_blocked = (
+            db.scalar(
+                select(BlockedIP.id).where(
+                    BlockedIP.ip_address == effective_ip, BlockedIP.is_active.is_(True)
+                )
+            )
+            is not None
+        )
+        if active is not None and not ip_blocked:
+            user = db.scalar(select(User).where(User.email == session["email"]))
+        else:
+            clear_cookie = True
+    response = templates.TemplateResponse(request, "index.html", {"user": user})
+    if clear_cookie:
+        response.delete_cookie(SESSION_COOKIE, path="/")
+    return response
 
 
 @app.get("/admin", response_class=HTMLResponse)
@@ -344,13 +407,14 @@ async def register(payload: RegisterIn, request: Request, db: Session = Depends(
     db.add(User(full_name=payload.full_name.strip(), email=email, password_hash=pw_hash, role="customer"))
     verdict = await verdict_if_high_risk(intel, f"New customer registration for {email}")
     add_log(db, intel, email, "REGISTER", verdict)
+    token = make_session_token(email, "customer")
+    record_active_session(db, token, email, _ip, "customer")
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
         return JSONResponse({"detail": "An account with this email already exists."}, status_code=409)
 
-    token = make_session_token(email, "customer")
     response = JSONResponse({"ok": True, "message": "Account created.", "token": token, "intel": intel_public(intel)})
     response.set_cookie(SESSION_COOKIE, token, **cookie_kwargs(SESSION_MAX_AGE))
     return response
@@ -372,12 +436,13 @@ async def login(payload: LoginIn, request: Request, db: Session = Depends(get_db
     event = "LOGIN_SUCCESS" if ok else "LOGIN_FAILED"
     verdict = await verdict_if_high_risk(intel, f"Customer {event} for {email}")
     add_log(db, intel, email, event, verdict)
-    db.commit()
-
     if not ok:
+        db.commit()
         return JSONResponse({"detail": "Invalid email or password."}, status_code=401)
 
     token = make_session_token(email, "customer")
+    record_active_session(db, token, email, _ip, "customer")
+    db.commit()
     response = JSONResponse(
         {"ok": True, "user": {"full_name": user.full_name, "email": user.email}, "token": token, "intel": intel_public(intel)}
     )
@@ -386,10 +451,11 @@ async def login(payload: LoginIn, request: Request, db: Session = Depends(get_db
 
 
 @app.post("/api/logout")
-async def logout(request: Request):
+async def logout(request: Request, db: Session = Depends(get_db)):
     raw_token = _extract_ext_token(request)
     if raw_token:
-        _revoked_ext_tokens.add(raw_token)
+        revoke_session_token(db, raw_token)
+        db.commit()
     response = JSONResponse({"ok": True})
     response.delete_cookie(SESSION_COOKIE, path="/")
     response.delete_cookie(GATE_COOKIE, path="/")
@@ -407,6 +473,7 @@ async def customer_block_self(request: Request, db: Session = Depends(get_db)):
     verdict = await verdict_if_high_risk(intel, f"Self-block triggered by customer {email}")
     upsert_block(db, ip, f"Blocked from client menu by {email}", 1, verdict)
     add_log(db, intel, email, "BLOCKED_ATTEMPT", verdict=verdict)
+    revoke_sessions_for_ip(db, ip, extra_email=email)
     commit_safely(db)
 
     response = JSONResponse({"ok": True, "ip_address": ip, "blocked": True})
@@ -466,6 +533,7 @@ async def block_user_execute(
     verdict = await verdict_if_high_risk(intel, f"Blocked via Block User gate for {user.email}")
     upsert_block(db, target_ip, f"Blocked via Block User gate ({user.email})", 1, verdict)
     add_log(db, intel, user.email, "BLOCKED_ATTEMPT", verdict=verdict)
+    revoke_sessions_for_ip(db, target_ip, extra_email=user.email)
     commit_safely(db)
 
     response = JSONResponse({"ok": True, "ip_address": target_ip, "is_blocked": True})
@@ -654,12 +722,15 @@ async def admin_restore(_admin: User = Depends(require_admin), db: Session = Dep
 
 @app.post("/api/admin/block")
 async def admin_block(payload: IPActionIn, _admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    if payload.passkey is not None and not verify_admin_passkey(payload.passkey):
+        return JSONResponse({"detail": "Invalid admin password."}, status_code=403)
     ip = payload.ip_address.strip()
     intel = await lookup_ip(ip)
     verdict = await verdict_if_high_risk(intel, "IP manually blocked by SOC administrator")
     upsert_block(db, ip, payload.reason or "Manual block by administrator", 0, verdict)
+    revoked = revoke_sessions_for_ip(db, ip)
     commit_safely(db)
-    return {"ok": True, "ip_address": ip, "is_active": True}
+    return {"ok": True, "ip_address": ip, "is_active": True, "revoked_sessions": revoked}
 
 
 @app.post("/api/admin/unblock")
@@ -785,12 +856,13 @@ async def ext_login(payload: ExtLoginIn, request: Request, db: Session = Depends
     target_note = f" -> {payload.target_url}" if payload.target_url else ""
     verdict = await verdict_if_high_risk(intel, f"Extension {event} for {email}{target_note}")
     add_log(db, intel, email, event, verdict)
-    db.commit()
-
     if not ok:
+        db.commit()
         return JSONResponse({"authenticated": False, "detail": "Invalid email or password."}, status_code=401)
 
     token = make_session_token(email, user.role)
+    record_active_session(db, token, email, _ip, user.role)
+    db.commit()
     response = JSONResponse(
         {
             "authenticated": True,
@@ -800,8 +872,67 @@ async def ext_login(payload: ExtLoginIn, request: Request, db: Session = Depends
             "intel": intel_public(intel),
         }
     )
-    set_session_cookie(response, email, "customer")
+    set_session_cookie(response, email, "customer", token=token)
     return response
+
+
+@app.get("/api/session-status")
+async def session_status(
+    request: Request,
+    token: str | None = Query(default=None, max_length=1024),
+    db: Session = Depends(get_db),
+):
+    if get_settings(db).site_lockdown:
+        response = JSONResponse(
+            {"status": "lockdown", "authenticated": False, "lockdown": True, "detail": "Security lockdown active."},
+            status_code=403,
+        )
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
+
+    effective_ip = await resolve_effective_ip_async(request, None)
+    blocked = db.scalar(select(BlockedIP).where(BlockedIP.ip_address == effective_ip, BlockedIP.is_active.is_(True)))
+    if blocked is not None:
+        response = JSONResponse(
+            {"status": "blocked", "authenticated": False, "blocked": True, "detail": "Your IP address has been blocked."},
+            status_code=403,
+        )
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
+
+    raw_token = _extract_ext_token(request, token)
+    if not raw_token or raw_token in _revoked_ext_tokens:
+        response = JSONResponse(
+            {"status": "revoked" if raw_token else "unauthenticated", "authenticated": False, "detail": "Session revoked or expired."},
+            status_code=401,
+        )
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
+
+    session = read_session_token(raw_token)
+    if not session:
+        response = JSONResponse(
+            {"status": "revoked", "authenticated": False, "detail": "Invalid or expired session."},
+            status_code=401,
+        )
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
+
+    active = db.scalar(select(ActiveSession).where(ActiveSession.token == raw_token))
+    if active is None:
+        response = JSONResponse(
+            {"status": "blocked", "authenticated": False, "detail": "Session has been revoked."},
+            status_code=401,
+        )
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
+
+    return {
+        "status": "ok",
+        "authenticated": True,
+        "email": session["email"],
+        "role": session["role"],
+    }
 
 
 @app.get("/api/ext/verify")
@@ -811,27 +942,32 @@ async def ext_verify(
     db: Session = Depends(get_db),
 ):
     if get_settings(db).site_lockdown:
-        return JSONResponse({"valid": False, "lockdown": True, "detail": "Security lockdown active."}, status_code=403)
+        return JSONResponse({"valid": False, "status": "lockdown", "lockdown": True, "detail": "Security lockdown active."}, status_code=403)
 
     raw_token = _extract_ext_token(request, token)
     if not raw_token or raw_token in _revoked_ext_tokens:
-        return JSONResponse({"valid": False, "authenticated": False, "detail": "Invalid or expired session."}, status_code=401)
+        return JSONResponse({"valid": False, "status": "revoked", "authenticated": False, "detail": "Invalid or expired session."}, status_code=401)
 
     session = read_session_token(raw_token)
     if not session or session.get("role") != "customer":
-        return JSONResponse({"valid": False, "authenticated": False, "detail": "Invalid or expired session."}, status_code=401)
+        return JSONResponse({"valid": False, "status": "revoked", "authenticated": False, "detail": "Invalid or expired session."}, status_code=401)
+
+    active = db.scalar(select(ActiveSession).where(ActiveSession.token == raw_token))
+    if active is None:
+        return JSONResponse({"valid": False, "status": "blocked", "authenticated": False, "detail": "Session revoked."}, status_code=401)
 
     user = db.scalar(select(User).where(User.email == session["email"], User.role == "customer"))
     if user is None:
-        return JSONResponse({"valid": False, "authenticated": False, "detail": "Account not found."}, status_code=401)
+        return JSONResponse({"valid": False, "status": "revoked", "authenticated": False, "detail": "Account not found."}, status_code=401)
 
     effective_ip = await resolve_effective_ip_async(request, None)
     blocked = db.scalar(select(BlockedIP).where(BlockedIP.ip_address == effective_ip, BlockedIP.is_active.is_(True)))
     if blocked is not None:
-        return JSONResponse({"valid": False, "blocked": True, "detail": "IP address is blocked."}, status_code=403)
+        return JSONResponse({"valid": False, "status": "blocked", "blocked": True, "detail": "IP address is blocked."}, status_code=403)
 
     return {
         "valid": True,
+        "status": "ok",
         "authenticated": True,
         "username": user.full_name,
         "email": user.email,
@@ -843,10 +979,12 @@ async def ext_verify(
 async def ext_logout(
     request: Request,
     token: str | None = Query(default=None, max_length=1024),
+    db: Session = Depends(get_db),
 ):
     raw_token = _extract_ext_token(request, token)
     if raw_token:
-        _revoked_ext_tokens.add(raw_token)
+        revoke_session_token(db, raw_token)
+        db.commit()
     response = JSONResponse({"ok": True, "authenticated": False})
     response.delete_cookie(SESSION_COOKIE, path="/")
     return response
