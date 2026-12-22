@@ -25,27 +25,12 @@ function isExemptUrl(rawUrl) {
   return false;
 }
 
-async function isPortalReachable() {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 1500);
-  try {
-    const res = await fetch(`${API_BASE}/healthz`, { signal: ctrl.signal });
-    return res.ok;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function redirectToPortal(tabId, targetUrl) {
-  const encoded = encodeURIComponent(targetUrl);
-  const online = await isPortalReachable();
-  const dest = online
-    ? `${API_BASE}/?target=${encoded}`
-    : chrome.runtime.getURL(`login.html?target=${encoded}`);
+  if (targetUrl && /^https?:\/\//i.test(targetUrl)) {
+    await chrome.storage.session.set({ pendingTargetUrl: targetUrl });
+  }
   try {
-    await chrome.tabs.update(tabId, { url: dest });
+    await chrome.tabs.update(tabId, { url: API_BASE });
   } catch {
     /* tab may have closed */
   }
@@ -68,22 +53,45 @@ async function verifySessionWithBackend(token) {
   }
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message) return;
   if (message.type === "AUTH_SUCCESS" && message.token) {
-    chrome.storage.session
-      .set({
+    (async () => {
+      const { pendingTargetUrl } = await chrome.storage.session.get(["pendingTargetUrl"]);
+      await chrome.storage.session.set({
         isAuthenticated: true,
         token: message.token,
         username: message.username || "",
         email: message.email || "",
-      })
-      .then(() => sendResponse({ ok: true }));
+        pendingTargetUrl: null,
+      });
+
+      if (
+        pendingTargetUrl &&
+        /^https?:\/\//i.test(pendingTargetUrl) &&
+        sender &&
+        sender.tab &&
+        sender.tab.id != null
+      ) {
+        try {
+          await chrome.tabs.update(sender.tab.id, { url: pendingTargetUrl });
+        } catch {
+          /* tab may have closed */
+        }
+      }
+      sendResponse({ ok: true });
+    })();
     return true;
   }
   if (message.type === "AUTH_LOGOUT") {
     chrome.storage.session
-      .set({ isAuthenticated: false, token: null, username: null, email: null })
+      .set({
+        isAuthenticated: false,
+        token: null,
+        username: null,
+        email: null,
+        pendingTargetUrl: null,
+      })
       .then(() => sendResponse({ ok: true }));
     return true;
   }
